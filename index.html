@@ -161,8 +161,8 @@ h1,h2,h3{font-family:var(--display);font-weight:700;margin:0;line-height:1.05;le
 
 /* tabs */
 nav{position:fixed;left:0;right:0;bottom:0;background:var(--surface);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px);z-index:5}
-nav div{max-width:560px;margin:0 auto;display:grid;grid-template-columns:repeat(4,1fr)}
-nav button{border:0;background:none;padding:14px 0 12px;font-family:var(--display);font-size:20px;font-weight:600;color:var(--muted)}
+nav div{max-width:560px;margin:0 auto;display:grid;grid-template-columns:repeat(5,1fr)}
+nav button{border:0;background:none;padding:14px 0 12px;font-family:var(--display);font-size:clamp(15px,4.6vw,19px);white-space:nowrap;font-weight:600;color:var(--muted)}
 nav button[aria-current="page"]{color:var(--ink);box-shadow:inset 0 3px 0 var(--ink)}
 
 /* timer */
@@ -187,12 +187,34 @@ nav button[aria-current="page"]{color:var(--ink);box-shadow:inset 0 3px 0 var(--
 .toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 80px);transform:translateX(-50%);background:var(--ink);color:var(--surface);padding:12px 16px;border-radius:12px;max-width:90vw;z-index:30;font-weight:500;display:none}
 .toast.on{display:block}
 @media (prefers-reduced-motion:reduce){#timer{transition:none}}
+/* run */
+.tlock{grid-template-columns:1fr;margin-top:10px}
+.tlock button{padding:14px 0;font-size:20px}
+.hold{position:relative;overflow:hidden;grid-column:1/-1}
+.hold i{position:absolute;left:0;top:0;bottom:0;width:0;background:rgba(255,255,255,.35)}
+.hold.holding i{width:100%;transition:width .9s linear}
+.hold span{position:relative}
+.tctl button.main span{color:var(--tbg,#2B3441)}
+.strip{display:flex;gap:2px;height:14px;border-radius:7px;overflow:hidden}
+.strip i{display:block;background:var(--c);min-width:2px}
+.plan{display:grid;grid-template-columns:repeat(9,1fr);gap:6px 4px;text-align:center;margin:16px 0 10px;align-items:center}
+.plan .wk{font-size:12px;color:var(--muted);font-weight:600}
+.plan button{border:2px solid var(--line);background:transparent;aspect-ratio:1;border-radius:50%;padding:0;width:100%;max-width:30px;margin:0 auto}
+.plan button.done{background:#D7641C;border-color:#D7641C}
+.plan button[aria-pressed="true"]{box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--ink)}
+.wu{margin:12px 0 14px;background:var(--soft);border-radius:12px;padding:10px 12px;font-size:15px}
+.wu summary{font-weight:600;cursor:pointer}
+.wu ol,.steps{margin:8px 0 0;padding-left:22px}
+.wu li,.steps li{margin-bottom:6px}
+.steps{margin:0 0 4px;font-size:15px}
+.rdot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--c);margin-right:8px;vertical-align:1px}
 </style>
 </head>
 <body>
 <main id="app"></main>
 <nav><div>
   <button data-tab="today">Today</button>
+  <button data-tab="run">Run</button>
   <button data-tab="moves">Moves</button>
   <button data-tab="log">Log</button>
   <button data-tab="cal">Calendar</button>
@@ -201,7 +223,7 @@ nav button[aria-current="page"]{color:var(--ink);box-shadow:inset 0 3px 0 var(--
 <div class="toast" id="toast" role="status"></div>
 
 <script>
-const APP_VERSION='9';
+const APP_VERSION='10';
 /* ------------------------------------------------------------------ data */
 const PAT = {
   squat:{n:'Squat'}, hinge:{n:'Hinge'}, push:{n:'Push',dark:true}, pull:{n:'Pull'},
@@ -347,12 +369,14 @@ const FMT_NAMES = {amrap:'AMRAP',emom:'EMOM',circuit:'Circuit',tabata:'Tabata',f
 
 /* --------------------------------------------------------------- storage */
 const KEY = 'reroll-v1';
-let store = {v:1,updatedAt:0,history:[],excluded:[],liftVar:{},ratings:{},alerts:{sound:true,vibrate:true,flash:true},current:null,energy:'normal'};
+let store = {v:1,updatedAt:0,history:[],excluded:[],liftVar:{},ratings:{},alerts:{sound:true,vibrate:true,flash:true},current:null,energy:'normal',
+  runs:[],c25k:{next:0},runMode:'plan',runFree:{target:0,every:5,warm:true},runAlerts:{beep:true,voice:true},runActive:null,runDraft:null};
 let dbRef = null, syncMode = 'device', saveT = null;
 try{ const s = localStorage.getItem(KEY); if(s) store = Object.assign(store, JSON.parse(s)); }catch(e){}
 function save(){
   store.updatedAt = Date.now();
   if(store.history.length>200) store.history = store.history.slice(-200);
+  if(store.runs.length>400) store.runs = store.runs.slice(-400);
   try{ localStorage.setItem(KEY, JSON.stringify(store)); }catch(e){}
 }
 
@@ -641,7 +665,7 @@ $('#timer').addEventListener('click',e=>{
 document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible'&&T) lockScreen(); });
 
 /* ---------------------------------------------------------------- render */
-let tab='today';
+let tab=store.runActive||store.runDraft?'run':'today';
 let pending=null, pendingT=null, openRate=null, openMove=null, moveQuery='', rollFam=null, famOpen=false, openHist=null, calMonth=null, calDay=null;
 function famChips(sel,due){
   return `<div class="chips" role="group" aria-label="Today\u2019s lift">${ORDER.map(f=>`<button data-a="setfam" data-f="${f}" aria-pressed="${f===sel}">${FAMLBL[f]}${f===due?' <small>due</small>':''}</button>`).join('')}</div>`;
@@ -663,6 +687,7 @@ function render(){
   document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-current',b.dataset.tab===tab?'page':'false'));
   const app=$('#app');
   if(tab==='today') app.innerHTML=renderToday();
+  if(tab==='run') app.innerHTML=renderRun();
   if(tab==='log') app.innerHTML=renderLog();
   if(tab==='cal') app.innerHTML=renderCal();
   if(tab==='moves'){ app.innerHTML=renderMoves(); applyMoveFilter(); }
@@ -751,19 +776,23 @@ function renderCal(){
   const H=store.history, m=calMonth||new Date(new Date().getFullYear(),new Date().getMonth(),1);
   const y=m.getFullYear(), mo=m.getMonth(), first=(new Date(y,mo,1).getDay()+6)%7, days=new Date(y,mo+1,0).getDate();
   const byDay={}; H.forEach((x,i)=>{(byDay[dayKey(x.date)]=byDay[dayKey(x.date)]||[]).push(i);});
-  const inMonth=H.filter(x=>{const d=new Date(x.date);return d.getFullYear()===y&&d.getMonth()===mo;}).length;
+  const RS=store.runs, rDay={}; RS.forEach((x,i)=>{(rDay[dayKey(x.date)]=rDay[dayKey(x.date)]||[]).push(i);});
+  const inM=x=>{const d=new Date(x.date);return d.getFullYear()===y&&d.getMonth()===mo;};
+  const inMonth=H.filter(inM).length, rMonth=RS.filter(inM).length;
   const todayK=dayKey(Date.now());
-  let h=`<div class="top"><h1>Calendar</h1><span class="muted small">${inMonth} session${inMonth===1?'':'s'} this month</span></div>
+  let h=`<div class="top"><h1>Calendar</h1><span class="muted small">${inMonth} session${inMonth===1?'':'s'}${rMonth?`, ${rMonth} run${rMonth===1?'':'s'}`:''} this month</span></div>
   <div class="card"><div class="cal-h"><button data-a="calmove" data-d="-1" aria-label="Previous month">\u2039</button><h2>${esc(m.toLocaleDateString(undefined,{month:'long',year:'numeric'}))}</h2><button data-a="calmove" data-d="1" aria-label="Next month">\u203a</button></div>
   <div class="cal">${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(d=>`<span class="wd">${d}</span>`).join('')}${'<span></span>'.repeat(first)}`;
   for(let d=1;d<=days;d++){
-    const k=y+'-'+(mo+1)+'-'+d, list=byDay[k]||[];
-    h+=`<button data-a="calday" data-k="${k}" class="${list.length?'has':''} ${k===todayK?'today':''}" aria-pressed="${calDay===k}" aria-label="${d}${list.length?`, ${list.length} session${list.length>1?'s':''}`:''}">${d}<span class="dots">${list.slice(0,3).map(i=>`<i style="--c:${PCOL[LIFTS[H[i].fam]?.pat]||PCOL.mob}"></i>`).join('')}</span></button>`;
+    const k=y+'-'+(mo+1)+'-'+d, list=byDay[k]||[], rl=rDay[k]||[];
+    const dots=[...list.map(i=>PCOL[LIFTS[H[i].fam]?.pat]||PCOL.mob),...rl.map(()=>RUNC.r)].slice(0,3);
+    h+=`<button data-a="calday" data-k="${k}" class="${list.length||rl.length?'has':''} ${k===todayK?'today':''}" aria-pressed="${calDay===k}" aria-label="${d}${list.length?`, ${list.length} session${list.length>1?'s':''}`:''}${rl.length?`, ${rl.length} run${rl.length>1?'s':''}`:''}">${d}<span class="dots">${dots.map(c=>`<i style="--c:${c}"></i>`).join('')}</span></button>`;
   }
   h+=`</div></div>`;
-  const sel=calDay&&byDay[calDay];
+  const sel=calDay&&byDay[calDay], rsel=calDay&&rDay[calDay];
+  if(rsel) rsel.forEach(i=>{ h+=`<div class="card">${runCard(RS[i],i).replace('class="hist"','class="hist" style="border:0;padding:0"')}</div>`; });
   if(sel) sel.forEach(i=>{const x=H[i]; h+=`<div class="card"><h2>Session ${x.n}: ${esc(x.lift)}${x.weight?` ${x.weight} kg`:''}</h2><div class="muted small">${esc(FMT_NAMES[x.format]||'')}${x.score?`: ${esc(x.score)}`:''}${x.feel?`. Felt ${esc(x.feel.toLowerCase())}`:''}</div>${sessionDetail(x)}<button class="linkbtn" data-a="del" data-i="${i}">${pending==='del'+i?'Tap again to delete':'Delete this session'}</button></div>`;});
-  else h+=`<p class="muted">${calDay?'No workout that day.':'Tap a marked day to see that workout. Dot colours match the day\u2019s main lift.'}</p>`;
+  else if(!rsel) h+=`<p class="muted">${calDay?'No workout that day.':'Tap a marked day to see that workout. Dot colours match the day\u2019s main lift; orange is a run.'}</p>`;
   return h;
 }
 function renderLog(){
@@ -835,6 +864,400 @@ function renderMoves(){
   return h;
 }
 
+/* ------------------------------------------------------------------- run */
+// Beginner plan: 9 weeks x 3 runs, Couch-to-5K style. Each run: 5 min warm-up walk, intervals, 5 min cool-down walk.
+const RUNC={r:'#D7641C',w:'#2C8A57',warm:'#3A4452'};
+const rep=(n,...p)=>Array.from({length:n},()=>p).flat();
+const PLAN_WEEKS=[
+  [[rep(8,['r',60],['w',90]),'8 \u00d7 run 1 min, walk 1\u00bd min']],
+  [[rep(6,['r',90],['w',120]),'6 \u00d7 run 1\u00bd min, walk 2 min']],
+  [[rep(2,['r',90],['w',90],['r',180],['w',180]),'2 \u00d7 (run 1\u00bd, walk 1\u00bd, run 3, walk 3 min)']],
+  [[[['r',180],['w',90],['r',300],['w',150],['r',180],['w',90],['r',300]],'Run 3, walk 1\u00bd, run 5, walk 2\u00bd, run 3, walk 1\u00bd, run 5 min']],
+  [[rep(3,['r',300],['w',180]),'3 \u00d7 run 5 min, walk 3 min'],[[['r',480],['w',300],['r',480]],'Run 8 min, walk 5 min, run 8 min'],[[['r',1200]],'Run 20 min without stopping']],
+  [[[['r',300],['w',180],['r',480],['w',180],['r',300]],'Run 5, walk 3, run 8, walk 3, run 5 min'],[[['r',600],['w',180],['r',600]],'Run 10 min, walk 3 min, run 10 min'],[[['r',1500]],'Run 25 min without stopping']],
+  [[[['r',1500]],'Run 25 min']],
+  [[[['r',1680]],'Run 28 min']],
+  [[[['r',1800]],'Run 30 min']]
+];
+const PLAN=[];
+PLAN_WEEKS.forEach((wk,w)=>{ for(let r=0;r<3;r++){ const [segs,desc]=wk[Math.min(r,wk.length-1)]; const s=segs.slice(); if(s.at(-1)[0]==='w') s.pop(); PLAN.push({w,r,segs:s,desc}); } });
+// 5-minute warm-up before every run: brisk walk, then dynamic drills.
+const WARMUP=[
+  ['Brisk walk',120,'Walk fast and swing your arms','Warm up. Brisk walk for 2 minutes.'],
+  ['Leg swings, front to back',30,'Hold a wall or post. 15 s each leg','Leg swings, front to back. 15 seconds each leg.','Switch legs.'],
+  ['Leg swings, side to side',30,'Hold on. 15 s each leg','Leg swings, side to side.','Switch legs.'],
+  ['Walking lunges',30,'Long steps, back knee close to the ground','Walking lunges.'],
+  ['High-knee march',30,'Knees to hip height, arms pumping','High-knee march.'],
+  ['Heel flicks',30,'Light jog, heels up towards your bum','Heel flicks. Light jog, heels up.'],
+  ['Skips',30,'Easy, bouncy skips forward','Skips. Light and bouncy.']
+];
+function warmSegs(){ let o=0; return WARMUP.map(([label,secs,sub,say,half])=>{const s={t:'warm',secs,label,sub,say,half,at:o};o+=secs;return s;}); }
+const WARM_TOTAL=WARMUP.reduce((a,w)=>a+w[1],0);
+const planLabel=i=>`Week ${Math.floor(i/3)+1} \u00b7 Run ${i%3+1}`;
+function spoken(s){const m=Math.floor(s/60),r=s%60;
+  if(!m) return `${r} seconds`;
+  if(!r) return m===1?'1 minute':`${m} minutes`;
+  if(r===30) return m===1?'a minute and a half':`${m} and a half minutes`;
+  return `${m} minute${m>1?'s':''} ${r}`;}
+function durTxt(s){const m=Math.floor(s/60),r=s%60; if(!m) return `${r} s`; if(!r) return `${m} min`; if(r===30) return `${m||''}\u00bd min`; return mmss(s);}
+function planSegs(i){
+  const iv=PLAN[i].segs, nRun=iv.filter(x=>x[0]==='r').length; let k=0;
+  const S=warmSegs();
+  iv.forEach(([t,secs])=>{
+    if(t==='r'){k++;S.push({t,secs,label:'Run',sub:nRun>1?`Run ${k} of ${nRun}`:'',say:`${k===nRun&&nRun>1?'Last run':'Run'}, ${spoken(secs)}.`});}
+    else S.push({t,secs,label:'Walk',sub:'Recover',say:`Walk, ${spoken(secs)}.`});
+  });
+  S.push({t:'warm',secs:300,label:'Cool-down walk',sub:'Easy walk',say:'Cool down. Walk for 5 minutes.'});
+  let o=0; S.forEach(s=>{s.at=o;o+=s.secs;}); return S;
+}
+const longest=i=>Math.max(...PLAN[i].segs.filter(s=>s[0]==='r').map(s=>s[1]));
+// Start at the hardest run (in order) whose longest stretch is at most 60% of what you ran in the check.
+function suggestStart(sec){
+  if(sec>=1500) return 18;
+  const lim=.6*sec; let k=0; while(k<PLAN.length&&longest(k)<=lim) k++;
+  return Math.max(0,k-1);
+}
+const TEST_CAP=1800;
+const planTotal=i=>planSegs(i).reduce((a,s)=>a+s.secs,0);
+
+// Audio. Beeps go through Web Audio, which iPhones mix over music instead of pausing it.
+function say(t){
+  if(!t||!store.runAlerts.voice||!('speechSynthesis' in window)) return;
+  try{ const u=new SpeechSynthesisUtterance(t); u.lang='en-US'; const v=speechSynthesis.getVoices().find(v=>/^en[-_]/i.test(v.lang)); if(v) u.voice=v;
+    if(speechSynthesis.speaking) speechSynthesis.cancel(); speechSynthesis.speak(u); }catch(e){}
+}
+function rb(f,d,v=.3){ if(store.runAlerts.beep) beep(f,d,v); }
+function runCue(kind,text){
+  let delay=0;
+  if(kind==='run'){ rb(988,.16); setTimeout(()=>rb(988,.3),220); flash(false); delay=600; }
+  if(kind==='walk'){ rb(523,.55); flash(false); delay=650; }
+  if(kind==='pip') rb(660,.1,.2);
+  if(kind==='info'){ rb(784,.15,.22); delay=300; }
+  if(kind==='end'){ rb(1175,.2); setTimeout(()=>rb(1175,.2),260); setTimeout(()=>rb(1568,.5),520); flash(true); delay=1100; }
+  if(text) setTimeout(()=>say(text), store.runAlerts.beep?delay:0);
+}
+function primeAudio(){
+  try{ if(navigator.audioSession) navigator.audioSession.type='ambient'; }catch(e){}
+  beep(1,.01,.001);
+  try{ if(store.runAlerts.voice&&'speechSynthesis' in window) speechSynthesis.speak(new SpeechSynthesisUtterance(' ')); }catch(e){}
+}
+
+// The run clock is based on wall time, so it stays right if the phone suspends the app.
+let R=null, rEndArm=null, rHoldT=null;
+const rNow=()=>R.pausedAt||Date.now();
+const rEl=()=>Math.max(0,(rNow()-R.startAt-R.pausedMs)/1000);
+function rPersist(){ store.runActive={kind:R.kind,plan:R.plan,target:R.target,every:R.every,warm:R.warm,testEnd:R.testEnd,startAt:R.startAt,pausedMs:R.pausedMs,pausedAt:R.pausedAt}; save(); }
+function startRun(cfg,resume){
+  if(T) closeTimer();
+  primeAudio();
+  R=Object.assign({target:0,every:0,plan:null,warm:true,testEnd:null,pausedMs:0,pausedAt:null},cfg,{key:null,locked:false,calls:0,targetHit:false});
+  if(R.kind==='plan'){ R.segs=planSegs(R.plan); R.total=R.segs.reduce((a,s)=>a+s.secs,0); }
+  else { R.pre=(R.kind==='test'||R.warm)?warmSegs():[]; R.preTotal=R.pre.length?WARM_TOTAL:0; }
+  if(!resume||!R.startAt){ R.startAt=Date.now(); R.pausedMs=0; R.pausedAt=null; R.testEnd=null; }
+  const e=rEl(); R.prevE=e;
+  if(R.kind==='free'){ const m=Math.max(0,e-R.preTotal); R.calls=R.every?Math.floor(m/(R.every*60)):0; R.targetHit=!!R.target&&m>=R.target*60; }
+  if(R.kind==='test'){ R.calls=Math.floor(Math.max(0,e-R.preTotal)/60); }
+  rPersist();
+  $('#timer').classList.add('on'); lockScreen();
+  runTick(); if(R) drawRun();
+  if(R) R.iv=setInterval(runTick,200);
+}
+function phaseOf(e){
+  if(R.kind==='plan') return 'segs';
+  if(e<R.preTotal) return 'pre';
+  if(R.kind==='test'&&R.testEnd!=null) return 'cool';
+  return 'main';
+}
+function coolSeg(){ return {t:'warm',secs:300,at:R.testEnd,label:'Cool-down walk',sub:`You ran ${mmss(R.testEnd-R.preTotal)} without stopping`,say:'Good. Now walk for 5 minutes to cool down.'}; }
+function phaseSegs(ph){ return ph==='segs'?R.segs:ph==='pre'?R.pre:ph==='cool'?[coolSeg()]:null; }
+function segIn(S,e){ let i=0; while(i<S.length-1&&e>=S[i+1].at) i++; return i; }
+function mainSay(){
+  if(R.kind==='test') return 'Now run, at an easy pace. Keep going as long as you comfortably can, then tap: I need to walk.';
+  return R.target?`Free run. Target ${spoken(R.target*60)}.`:'Free run. Go.';
+}
+function runTick(){
+  if(!R) return;
+  const e=rEl(), p=R.prevE, gap=e-p, crossed=t=>p<t&&e>=t;
+  if(R.kind==='plan'&&e>=R.total){ finishRun(true); return; }
+  if(R.kind==='test'&&R.testEnd!=null&&e>=R.testEnd+300){ finishRun(true); return; }
+  const ph=phaseOf(e), S=phaseSegs(ph);
+  if(S){
+    const idx=segIn(S,e), key=ph+idx, sg=S[idx], end=sg.at+sg.secs;
+    if(key!==R.key){ R.key=key; R.idx=idx; runCue(sg.t==='r'?'run':'walk',sg.say); drawRun(); }
+    else if(gap<2){
+      [3,2,1].forEach(k=>{ if(crossed(end-k)) runCue('pip'); });
+      if(sg.half&&crossed(sg.at+sg.secs/2)) runCue('info',sg.half);
+      if(sg.t==='r'&&sg.secs>=360){ if(crossed(sg.at+sg.secs/2)) runCue('info','Halfway.'); if(crossed(end-60)) runCue('info','One minute to go.'); }
+    }
+  } else {
+    const m=e-R.preTotal;
+    if(R.key!=='main'){ R.key='main'; runCue('run',mainSay()); drawRun(); }
+    if(R.kind==='free'){
+      const hit=R.target&&!R.targetHit&&m>=R.target*60;
+      if(hit){ R.targetHit=true; runCue('end',`${spoken(R.target*60)}. Target reached. Keep going, or tap finish.`); drawRun(); }
+      if(R.every){ const n=Math.floor(m/(R.every*60)); if(n>R.calls){ R.calls=n; if(!hit&&gap<2) runCue('info',`${spoken(n*R.every*60)}.`); } }
+    } else {
+      if(m>=TEST_CAP){ testWalk(true); return; }
+      const n=Math.floor(m/60); if(n>R.calls){ R.calls=n; if(gap<2) runCue('info',`${spoken(n*60)}.`); }
+    }
+  }
+  R.prevE=e; rUpdate();
+}
+function testWalk(cap){
+  const e=rEl(); R.testEnd=Math.min(e,R.preTotal+TEST_CAP); R.key=null; rPersist();
+  if(cap) say('30 minutes. That\u2019s the cap.');
+  R.prevE=e; runTick(); drawRun();
+}
+function rUpdate(){
+  if(!R) return; const e=rEl();
+  const n=$('#tnum'), bar=$('#tbar'), tot=$('#ttot');
+  const ph=phaseOf(e), S=phaseSegs(ph);
+  if(S){
+    const sg=S[segIn(S,e)];
+    if(n) n.textContent=mmss(sg.at+sg.secs-e);
+    if(bar) bar.style.width=(100*Math.min(1,(e-sg.at)/sg.secs))+'%';
+    if(tot) tot.textContent=ph==='segs'?`Total ${mmss(Math.floor(e))} of ${mmss(R.total)}`:ph==='pre'?`Warm-up ${mmss(Math.floor(e))} of ${mmss(R.preTotal)}`:'';
+  } else {
+    const m=e-R.preTotal;
+    if(n) n.textContent=mmss(Math.floor(m));
+    if(R.kind==='free'){
+      if(bar) bar.style.width=R.target?(100*Math.min(1,m/(R.target*60)))+'%':'0%';
+      if(tot) tot.textContent=R.target&&!R.targetHit?`${mmss(R.target*60-m)} to target`:'';
+    } else {
+      if(bar) bar.style.width=(100*Math.min(1,m/TEST_CAP))+'%';
+      if(tot) tot.textContent='Running without stopping';
+    }
+  }
+}
+function drawRun(){
+  const el=$('#timer'), e=rEl(), ph=phaseOf(e), S=phaseSegs(ph);
+  const name=R.kind==='plan'?planLabel(R.plan):R.kind==='test'?'Fitness check':'Free run';
+  let bg,title=name,label,sub,next='';
+  if(S){
+    const idx=segIn(S,e), sg=S[idx], nx=S[idx+1];
+    bg=RUNC[sg.t]; label=sg.label; sub=[sg.sub,durTxt(sg.secs)].filter(Boolean).join(' \u00b7 ');
+    if(ph==='segs') title=`${name}  ${idx+1}/${S.length}`;
+    if(ph==='pre') title=`${name}: warm-up ${idx+1}/${S.length}`;
+    next=nx?`Next: ${nx.label.toLowerCase()} ${durTxt(nx.secs)}`:ph==='pre'?(R.kind==='test'?'Next: the check run':'Next: your run'):ph==='cool'?'Then you\u2019re done':'Last stretch';
+  } else if(R.kind==='test'){
+    bg=RUNC.r; label='Easy run'; sub='Talking pace. Tap the button when you need to walk.'; next='Stops by itself at 30 min';
+  } else {
+    bg=RUNC.r; label=R.targetHit?'Target reached':'Free run';
+    sub=R.target?(R.targetHit?'Keep going or tap Finish':`Target ${R.target} min`):'No time limit';
+    next=R.every?`Time call every ${R.every} min`:'';
+  }
+  el.style.setProperty('--tbg',bg); el.style.setProperty('--tfg','#FFFFFF'); el.classList.remove('hasph');
+  const paused=!!R.pausedAt, P=`<button data-r="pause" class="main"><span>${paused?'Resume':'Pause'}</span></button>`;
+  const L=`<div class="tctl tlock"><button data-r="lock">\ud83d\udd12 Lock for pocket</button></div>`;
+  let ctl;
+  if(R.locked) ctl=`<div class="tctl"><button data-r="unlock" class="hold"><i></i><span>Hold to unlock</span></button></div>`;
+  else if(S) ctl=`<div class="tctl"><button data-r="back">Back</button>${P}<button data-r="skip">Skip</button></div>${L}`;
+  else if(R.kind==='test') ctl=`<div class="tctl"><button data-r="lock">\ud83d\udd12</button><button data-r="walk" class="main"><span>I need to walk</span></button><button data-r="pause">${paused?'Resume':'Pause'}</button></div>`;
+  else ctl=`<div class="tctl"><button data-r="lock">\ud83d\udd12 Lock</button>${P}<button data-r="finish">Finish</button></div>`;
+  el.innerHTML=`
+    <div class="tt"><span>${esc(title)}</span>${R.locked?'<span aria-hidden="true">\ud83d\udd12</span>':`<button data-r="end" aria-label="End run" style="${rEndArm?'width:auto;padding:0 12px;font-size:18px':''}">${rEndArm?'Tap to end':'\u2715'}</button>`}</div>
+    <div class="tmid">
+      <div class="tlabel">${esc(label)}</div>
+      <div class="tsub">${esc(sub)}</div>
+      <div class="tnum" id="tnum"></div>
+      <div class="tnext" id="ttot"></div>
+      <div class="tnext">${paused?'<b>Paused</b>':esc(next)}</div>
+    </div>
+    <div class="tbar"><i id="tbar"></i></div>${ctl}`;
+  rUpdate();
+}
+function rSetEl(e){ R.startAt=rNow()-R.pausedMs-e*1000; R.prevE=e; R.key=null; rPersist(); }
+function rPause(){ if(R.pausedAt){ R.pausedMs+=Date.now()-R.pausedAt; R.pausedAt=null; } else R.pausedAt=Date.now(); rPersist(); drawRun(); }
+function rSecsRun(a,e){
+  if(a.kind==='plan') return Math.round(planSegs(a.plan).filter(s=>s.t==='r').reduce((t,s)=>t+Math.max(0,Math.min(s.secs,e-s.at)),0));
+  const pre=(a.kind==='test'||a.warm)?WARM_TOTAL:0;
+  const stop=a.kind==='test'&&a.testEnd!=null?a.testEnd:e;
+  return Math.round(Math.max(0,Math.min(stop-pre,a.kind==='test'?TEST_CAP:Infinity)));
+}
+function makeDraft(a,e,completed){
+  const rs=rSecsRun(a,e);
+  store.runDraft={kind:a.kind,plan:a.plan??null,target:a.target||0,start:a.startAt,end:Date.now(),secs:a.kind==='free'?rs:Math.round(e),runSecs:rs,completed:!!completed,feel:null,km:''};
+  store.runActive=null;
+}
+function finishRun(completed){
+  if(!R) return;
+  const e=R.kind==='plan'&&completed?R.total:rEl();
+  clearInterval(R.iv);
+  if(completed) runCue('end',R.kind==='test'?'Check complete.':'Run complete.');
+  makeDraft(R,e,completed); R=null; rEndArm=null;
+  $('#timer').classList.remove('on');
+  try{wake&&wake.release();}catch(err){} wake=null;
+  save(); tab='run'; render(); window.scrollTo(0,0);
+}
+$('#timer').addEventListener('click',e=>{
+  const a=e.target.closest('[data-r]'); if(!a||!R) return;
+  const t=a.dataset.r;
+  if(R.locked) return;
+  if(t==='pause') rPause();
+  if(t==='lock'){ R.locked=true; drawRun(); }
+  if(t==='finish') finishRun(false);
+  if(t==='end'){ if(rEndArm){ clearTimeout(rEndArm); rEndArm=null; finishRun(false); } else { rEndArm=setTimeout(()=>{rEndArm=null; if(R) drawRun();},3000); drawRun(); } }
+  if(t==='walk') testWalk(false);
+  if(t==='skip'||t==='back'){
+    const e=rEl(), ph=phaseOf(e), S=phaseSegs(ph); if(!S) return;
+    const i=segIn(S,e), sg=S[i];
+    if(t==='skip'){ const nx=S[i+1]; if(nx) rSetEl(nx.at); else if(ph==='pre') rSetEl(R.preTotal); else { finishRun(true); return; } }
+    else rSetEl((e-sg.at>3||i===0)?sg.at:S[i-1].at);
+    runTick(); if(R) drawRun();
+  }
+});
+function holdEnd(){ clearTimeout(rHoldT); rHoldT=null; const h=document.querySelector('#timer .hold'); if(h) h.classList.remove('holding'); }
+$('#timer').addEventListener('pointerdown',e=>{
+  const h=e.target.closest('[data-r="unlock"]'); if(!h||!R) return;
+  h.classList.add('holding'); clearTimeout(rHoldT);
+  rHoldT=setTimeout(()=>{ rHoldT=null; if(R){ R.locked=false; drawRun(); } },900);
+});
+['pointerup','pointercancel','pointerleave'].forEach(ev=>$('#timer').addEventListener(ev,()=>{ if(rHoldT) holdEnd(); }));
+document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible'&&R){ lockScreen(); runTick(); } });
+
+/* ------------------------------------------------------------ run screen */
+const RFEEL=['Too hard','Right','Easy'];
+function runTitle(x){ return x.kind==='plan'?planLabel(x.plan):x.kind==='test'?'Fitness check':'Free run'; }
+function runLine(x){
+  if(x.kind==='test') return `Ran ${mmss(x.runSecs)} without stopping`+(x.feel?` · felt ${x.feel.toLowerCase()}`:'');
+  const bits=[mmss(x.secs)];
+  if(x.kind==='plan') bits.push(`${Math.round(x.runSecs/60)} min running`);
+  if(x.km){ bits.push(`${x.km} km`); if(x.secs&&x.kind==='free') bits.push(`${mmss(x.secs/x.km)}/km`); }
+  if(x.kind==='plan'&&!x.completed) bits.push('ended early');
+  if(x.feel) bits.push(`felt ${x.feel.toLowerCase()}`);
+  return bits.join(' \u00b7 ');
+}
+function runCard(x,i){
+  const d=new Date(x.date);
+  return `<div class="hist"><div class="t"><span><i class="rdot" style="--c:${RUNC.r}"></i>${esc(runTitle(x))}</span><span class="muted">${d.toLocaleDateString(undefined,{day:'numeric',month:'short'})}, ${hm(x.start||x.date)}</span></div>
+    <div class="muted small">${esc(runLine(x))}</div>
+    <button class="linkbtn" data-a="rdel" data-i="${i}" style="padding:4px 0 0">${pending==='rdel'+i?'Tap again to delete':'Delete this run'}</button></div>`;
+}
+function strip(i){ return `<div class="strip" aria-hidden="true">${planSegs(i).map(s=>`<i style="flex-grow:${s.secs};--c:${RUNC[s.t]}"></i>`).join('')}</div>`; }
+function warmList(){
+  return `<details class="wu"><summary>What’s in the warm-up (5 min)</summary><ol>${WARMUP.map(w=>`<li><b>${esc(w[0])}</b>, ${durTxt(w[1])}<br><span class="muted small">${esc(w[2])}</span></li>`).join('')}</ol>
+    <p class="muted small" style="margin:6px 0 0">The walk raises your heart rate gently; the drills loosen hips, hamstrings and calves for the running motion. The voice tells you each one, and when to switch legs.</p></details>`;
+}
+function renderRun(){
+  const RS=store.runs, wk=RS.filter(x=>x.date>=weekStart()).length;
+  const mins=Math.round(RS.reduce((a,x)=>a+(x.runSecs||0),0)/60);
+  let h=`<div class="top"><h1>Run</h1><span class="muted small">${wk} this week</span></div>
+  <div class="stats"><div class="stat"><b>${wk}</b><span>this week</span></div><div class="stat"><b>${RS.length}</b><span>runs</span></div><div class="stat"><b>${mins}</b><span>min running</span></div></div>`;
+  const D=store.runDraft, A=store.runActive;
+  if(D){
+    const km=D.km||'';
+    h+=`<section class="finish" style="margin-top:0"><h2>${D.kind==='plan'?(D.completed?'Run complete':'Run ended early'):D.kind==='test'?'Fitness check done':'Run done'}</h2>
+      <p class="muted" style="margin:-4px 0 12px">${esc(runTitle(D))}: ${D.kind==='test'?`you ran ${mmss(D.runSecs)} without stopping`:mmss(D.secs)}${D.kind==='plan'?`, ${Math.round(D.runSecs/60)} min of it running`:''}.</p>
+      <div class="feel">${RFEEL.map(f=>`<button data-a="rfeel" data-f="${f}" aria-pressed="${D.feel===f}">${f}</button>`).join('')}</div>
+      <div class="field" style="margin:0 0 12px"><input id="rkm" inputmode="decimal" placeholder="Distance in km (optional)" value="${esc(km)}" aria-label="Distance in km"></div>`;
+    if(D.kind==='test'&&D.runSecs<10){
+      h+=`<p class="muted small" style="margin:0 0 12px">It ended before the check run started, so there’s no result.</p><button class="big" data-a="rlog" data-adv="0">Log anyway</button>`;
+    } else if(D.kind==='test'){
+      const st=suggestStart(D.runSecs), P=PLAN[st];
+      h+=`<div class="hint" style="margin:0 0 12px"><b>Suggested start: ${planLabel(st)}</b><br>${esc(P.desc)}. Its longest stretch is ${durTxt(longest(st))}, around 60% of what you ran, so you can repeat it with walk breaks in between.</div>
+        <button class="big" data-a="rlog" data-adv="test" data-st="${st}">Log and start there</button>
+        <button class="btn quiet" data-a="rlog" data-adv="0" style="width:100%;margin-top:10px">Log, keep my current plan spot</button>`;
+    } else if(D.kind==='plan'&&D.completed){
+      const hard=D.feel==='Too hard', easy=D.feel==='Easy', nw=Math.min(PLAN.length-1,(Math.floor(D.plan/3)+1)*3);
+      h+=`${hard?'<p class="hint" style="margin:0 0 12px">Repeating a run is normal. Move on when it feels manageable.</p>':''}
+        <button class="big" data-a="rlog" data-adv="${hard?0:1}">${hard?'Log and repeat this run':'Log and move on'}</button>
+        ${easy&&nw>D.plan+1?`<button class="btn" data-a="rlog" data-adv="2" style="width:100%;margin-top:10px">Log and jump to ${planLabel(nw)}</button>`:''}
+        <button class="btn quiet" data-a="rlog" data-adv="${hard?1:0}" style="width:100%;margin-top:10px">${hard?'Log and move on anyway':'Log and repeat this run'}</button>`;
+    } else {
+      h+=`${D.kind==='plan'?'<p class="muted small" style="margin:0 0 12px">You\u2019ll get this run again next time.</p>':''}<button class="big" data-a="rlog" data-adv="0">Log run</button>`;
+    }
+    h+=`<button class="btn quiet" data-a="rdiscard" style="width:100%;margin-top:10px">${pending==='rdiscard'?'Tap again to discard':'Discard this run'}</button></section>`;
+  } else if(A){
+    const el=Math.round(((A.pausedAt||Date.now())-A.startAt-A.pausedMs)/1000);
+    h+=`<div class="roll"><h2>Run in progress</h2><p class="muted" style="margin:0 0 14px">${esc(runTitle(A))}, started ${hm(A.startAt)}. ${mmss(el)} on the clock${A.pausedAt?', paused':''}.</p>
+      <button class="big" data-a="rresume">Back to the run</button>
+      <button class="btn quiet" data-a="rabandon" style="width:100%;margin-top:10px">${pending==='rabandon'?'Tap again to end it':'End this run'}</button></div>`;
+  } else {
+    const mode=store.runMode;
+    h+=`<div class="seg" role="group" aria-label="Run type" style="margin-top:0">
+      ${[['plan','Plan'],['free','Free run'],['test','Fitness check']].map(([m,n])=>`<button data-a="rmode" data-m="${m}" aria-pressed="${mode===m}">${n}</button>`).join('')}</div>`;
+    if(mode==='plan'){
+      const i=store.c25k.next, P=PLAN[i];
+      const doneIdx=new Set(RS.filter(x=>x.kind==='plan'&&x.completed).map(x=>x.plan));
+      h+=`<div class="roll"><h2>${planLabel(i)}</h2>
+        <p style="margin:0 0 10px">${esc(P.desc)}</p>
+        ${strip(i)}
+        <p class="muted small" style="margin:8px 0 0">5 min warm-up and 5 min cool-down walk included. ${Math.round(planTotal(i)/60)} min in total.</p>
+        <div class="plan" role="group" aria-label="Pick a run">${Array.from({length:9},(_,w)=>`<span class="wk">W${w+1}</span>`).join('')}
+        ${[0,1,2].map(r=>Array.from({length:9},(_,w)=>{const k=w*3+r;return `<button data-a="rpick" data-i="${k}" class="${doneIdx.has(k)?'done':''}" aria-pressed="${k===i}" aria-label="${planLabel(k)}${doneIdx.has(k)?', done':''}"></button>`;}).join('')).join('')}</div>
+        <p class="muted small" style="margin:0 0 14px">Filled dots are runs you\u2019ve finished. Tap any dot to pick that run, for example to go back a week after a break.</p>
+        ${warmList()}
+        <button class="big" data-a="rstart">Start run</button></div>
+        ${!RS.some(x=>x.kind==='test')?'<p class="hint">Not sure where to start? Do the <button class="linkbtn" data-a="rmode" data-m="test" style="padding:0;color:inherit">fitness check</button> first. It finds the right week so you skip the too-easy ones.</p>':''}
+        ${store.c25k.graduated?'<p class="hint">You\u2019ve finished the plan. Keep the 30-minute run going, or use Free run.</p>':''}
+        <p class="muted small">Run slowly enough that you could talk in short sentences. If a run feels too hard, repeat it. Week 5\u2019s last run jumps to 20 minutes straight, so expect to repeat around there.</p>`;
+    } else if(mode==='test'){
+      const last=RS.filter(x=>x.kind==='test').at(-1);
+      h+=`<div class="roll"><h2>Fitness check</h2>
+        <p style="margin:0 0 10px">Find out how long you can run right now, and get a starting point in the plan.</p>
+        <ol class="steps"><li>The 5-minute warm-up.</li><li>Run at a pace where you could still talk in short sentences, for as long as that stays true. The voice calls out each minute.</li><li>Tap <b>I need to walk</b> when your breathing turns ragged or something hurts. This is not an all-out test: stop well before you’re wrecked.</li><li>A 5-minute cool-down walk. It stops by itself at 30 minutes of running.</li></ol>
+        ${warmList()}
+        <button class="big" data-a="rstart">Start fitness check</button></div>
+        ${last?`<p class="muted small">Last check, ${new Date(last.date).toLocaleDateString(undefined,{day:'numeric',month:'short'})}: ${mmss(last.runSecs)} without stopping. Redo it every few weeks to see the change.</p>`:'<p class="muted small">Do it on a fresh day, not after a gym session.</p>'}`;
+    } else {
+      const F=store.runFree;
+      h+=`<div class="roll"><h2>Free run</h2><p class="muted" style="margin:0">A stopwatch that counts up. Run as long as you like and tap Finish when you\u2019re done.</p>
+        <p class="small" style="margin:14px 0 0;font-weight:600">Alert me at</p>
+        <div class="chips" style="margin-top:6px">${[0,10,15,20,30,45].map(v=>`<button data-a="rtarget" data-v="${v}" aria-pressed="${F.target===v}">${v?v+' min':'No target'}</button>`).join('')}</div>
+        <p class="small" style="margin:14px 0 0;font-weight:600">Call out the time every</p>
+        <div class="chips" style="margin:6px 0 0">${[0,1,2,5,10].map(v=>`<button data-a="revery" data-v="${v}" aria-pressed="${F.every===v}">${v?v+' min':'Off'}</button>`).join('')}</div>
+        <p class="small" style="margin:14px 0 0;font-weight:600">Warm-up first</p>
+        <div class="chips" style="margin:6px 0 12px">${[[1,'Yes, 5 min'],[0,'Skip it']].map(([v,n])=>`<button data-a="rwarm" data-v="${v}" aria-pressed="${!!F.warm===!!v}">${n}</button>`).join('')}</div>
+        ${warmList()}
+        <button class="big" data-a="rstart">Start free run</button></div>
+        <p class="muted small">At the target you get the end chime, and the clock keeps going.</p>`;
+    }
+  }
+  const al=store.runAlerts;
+  h+=`<div class="card"><h2>Run alerts</h2>
+    <div class="feel">${[['beep','Beeps'],['voice','Voice'],['flash','Screen flash']].map(([k,n])=>`<button data-a="ralert" data-k="${k}" aria-pressed="${k==='flash'?!!store.alerts.flash:!!al[k]}">${n}</button>`).join('')}</div>
+    <div class="row"><button class="btn" data-a="rtest">Test alert</button></div>
+    <p class="muted small" style="margin:12px 0 0">The voice says what\u2019s next (\u201cRun, 1 minute\u201d, \u201cWalk\u201d), so you never need to look. Cues play over your music in your AirPods. Keep the app open: the screen stays on, and the lock button stops pocket taps. If you lock the phone, the cues stop until you open it again. Beeps need the ringer switch on.</p></div>`;
+  h+=`<div class="card"><h2>Runs</h2>`;
+  if(!RS.length) h+=`<p class="muted" style="margin:0">No runs yet.</p>`;
+  RS.slice().reverse().slice(0,20).forEach((x,ri)=>{ h+=runCard(x,RS.length-1-ri); });
+  return h+`</div>`;
+}
+function readRunInputs(){ const k=$('#rkm'); if(k&&store.runDraft) store.runDraft.km=k.value.trim(); }
+document.addEventListener('click',e=>{
+  const a=e.target.closest('[data-a]'); if(!a) return;
+  const act=a.dataset.a; if(act[0]!=='r'||['roll','rateopen','reenergy','reroll'].includes(act)) return;
+  if(act==='rmode'){ store.runMode=a.dataset.m; save(); render(); }
+  if(act==='rpick'){ store.c25k.next=+a.dataset.i; save(); render(); }
+  if(act==='rtarget'){ store.runFree.target=+a.dataset.v; save(); render(); }
+  if(act==='rwarm'){ store.runFree.warm=a.dataset.v==='1'; save(); render(); }
+  if(act==='revery'){ store.runFree.every=+a.dataset.v; save(); render(); }
+  if(act==='rstart'){
+    const m=store.runMode, cfg=m==='plan'?{kind:'plan',plan:store.c25k.next}:m==='test'?{kind:'test'}:{kind:'free',target:store.runFree.target,every:store.runFree.every,warm:!!store.runFree.warm};
+    startRun(cfg,false);
+  }
+  if(act==='rresume'&&store.runActive){ startRun(store.runActive,true); }
+  if(act==='rabandon'){ if(pending==='rabandon'){ pending=null; const A=store.runActive; makeDraft(A,((A.pausedAt||Date.now())-A.startAt-A.pausedMs)/1000,false); save(); render(); } else arm('rabandon'); }
+  if(act==='rfeel'){ readRunInputs(); const D=store.runDraft; D.feel=D.feel===a.dataset.f?null:a.dataset.f; save(); render(); }
+  if(act==='rlog'){
+    readRunInputs(); const D=store.runDraft; if(!D) return;
+    const km=parseFloat(String(D.km).replace(',','.'));
+    store.runs.push({date:D.end,start:D.start,end:D.end,kind:D.kind,plan:D.plan,target:D.target,secs:D.secs,runSecs:D.runSecs,completed:D.completed,feel:D.feel,km:isFinite(km)&&km>0?km:null});
+    const adv=a.dataset.adv; let moved=false;
+    if(D.kind==='test'&&adv==='test'){ store.c25k.next=+a.dataset.st; store.runMode='plan'; moved=true; }
+    else if(D.kind==='plan'&&D.completed&&adv==='1'){ if(D.plan>=PLAN.length-1) store.c25k.graduated=true; store.c25k.next=Math.min(PLAN.length-1,D.plan+1); moved=true; }
+    else if(D.kind==='plan'&&D.completed&&adv==='2'){ store.c25k.next=Math.min(PLAN.length-1,(Math.floor(D.plan/3)+1)*3); moved=true; }
+    else if(D.kind==='plan') store.c25k.next=D.plan;
+    store.runDraft=null; save(); render(); window.scrollTo(0,0);
+    toast(moved?`Logged. Next: ${planLabel(store.c25k.next)}.`:'Run logged.');
+  }
+  if(act==='rdiscard'){ if(pending==='rdiscard'){ pending=null; store.runDraft=null; save(); render(); toast('Run discarded.'); } else { readRunInputs(); arm('rdiscard'); } }
+  if(act==='rdel'){ const i=+a.dataset.i; if(pending==='rdel'+i){ pending=null; store.runs.splice(i,1); save(); render(); toast('Run deleted.'); } else arm('rdel'+i); }
+  if(act==='ralert'){ const k=a.dataset.k; if(k==='flash'){ store.alerts=Object.assign({sound:true,vibrate:true,flash:true},store.alerts); store.alerts.flash=!store.alerts.flash; } else store.runAlerts[k]=!store.runAlerts[k]; save(); render(); }
+  if(act==='rtest'){ primeAudio(); runCue('run','Run, 1 minute.'); if(!store.runAlerts.beep&&!store.runAlerts.voice) toast('Beeps and voice are both off.'); }
+});
+document.addEventListener('change',e=>{ if(e.target.id==='rkm'){ readRunInputs(); save(); } });
+
 /* --------------------------------------------------------------- actions */
 function readInputs(){
   const s=store.current; if(!s) return;
@@ -860,12 +1283,16 @@ function importData(text){
   store.excluded=[...new Set([...(store.excluded||[]),...(d.excluded||[])])];
   store.liftVar=Object.assign({},d.liftVar||{},store.liftVar||{});
   store.ratings=Object.assign({},d.ratings||{},store.ratings||{});
-  save(); render(); toast(`Imported ${added.length} session${added.length===1?'':'s'}.`);
+  const rseen=new Set(store.runs.map(r=>r.date));
+  const radded=(Array.isArray(d.runs)?d.runs:[]).filter(r=>r&&r.date&&!rseen.has(r.date));
+  store.runs=store.runs.concat(radded).sort((a,b)=>a.date-b.date);
+  if(d.c25k&&radded.length) store.c25k={next:Math.max(store.c25k.next||0,d.c25k.next||0),graduated:!!(store.c25k.graduated||d.c25k.graduated)};
+  save(); render(); toast(`Imported ${added.length} session${added.length===1?'':'s'}${radded.length?` and ${radded.length} run${radded.length===1?'':'s'}`:''}.`);
 }
 document.addEventListener('change',e=>{
   if(e.target.id==='imp'&&e.target.files[0]){ e.target.files[0].text().then(importData); e.target.value=''; return; } if(e.target.id==='w'||e.target.id==='sc'){ readInputs(); save(); } });
 document.addEventListener('click',e=>{
-  const nb=e.target.closest('nav button'); if(nb){ readInputs(); tab=nb.dataset.tab; render(); window.scrollTo(0,0); return; }
+  const nb=e.target.closest('nav button'); if(nb){ readInputs(); readRunInputs(); tab=nb.dataset.tab; render(); window.scrollTo(0,0); return; }
   const a=e.target.closest('[data-a]'); if(!a) return;
   const act=a.dataset.a, s=store.current;
   if(act==='energy'){store.energy=a.dataset.e;save();render();}
@@ -947,7 +1374,7 @@ render();
 if('serviceWorker' in navigator){ window.addEventListener('load',()=>navigator.serviceWorker.register('sw.js').then(r=>r.update()).catch(()=>{})); }
 // iPhone home-screen apps often resume instead of restarting, so check for a newer version on every open.
 async function checkUpdate(){
-  if(T) return; // never interrupt a running timer
+  if(T||R||store.runActive) return; // never interrupt a running timer
   try{
     const t=await (await fetch('./index.html',{cache:'no-store'})).text();
     const m=t.match(/const APP_VERSION='(\d+)'/);
